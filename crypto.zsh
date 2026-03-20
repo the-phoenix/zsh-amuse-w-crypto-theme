@@ -29,21 +29,47 @@
 CRYPTO_CACHE=""
 CRYPTO_LAST_UPDATE=0
 CRYPTO_UPDATING=0
+CRYPTO_SPINNER_INDEX=0
+CRYPTO_SPINNER_FRAMES=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
 
 # Where the async fetch will cache the latest price.
 # Background jobs run in a subshell and cannot directly modify parent shell variables.
 CRYPTO_CACHE_FILE="${ZSH_CACHE_DIR:-$HOME/.cache/oh-my-zsh}/crypto-price"
 CRYPTO_CACHE_TTL=${CRYPTO_CACHE_TTL:-60}
 
-# Read cached data (timestamp + price) from disk.
+# Read cached data (timestamp + price) from disk quickly using builtins.
+# If data is stale, refresh async; if there is no data yet and async is ongoing, show spinner.
 _crypto_cache_read() {
   if [[ -r "${CRYPTO_CACHE_FILE}" ]]; then
-    CRYPTO_LAST_UPDATE=$(head -n1 "${CRYPTO_CACHE_FILE}")
-    CRYPTO_CACHE=$(tail -n +2 "${CRYPTO_CACHE_FILE}" 2>/dev/null)
+    local ts line
+    CRYPTO_CACHE=""
+
+    exec 3< "${CRYPTO_CACHE_FILE}"
+    IFS= read -r ts <&3
+    while IFS= read -r line <&3; do
+      if [[ -z "$CRYPTO_CACHE" ]]; then
+        CRYPTO_CACHE="$line"
+      else
+        CRYPTO_CACHE+=$'\n'$line
+      fi
+    done
+    exec 3<&-
+
+    if [[ "$ts" =~ ^[0-9]+$ ]]; then
+      CRYPTO_LAST_UPDATE=$ts
+    else
+      CRYPTO_LAST_UPDATE=0
+      CRYPTO_CACHE=""
+    fi
   else
     CRYPTO_CACHE=""
     CRYPTO_LAST_UPDATE=0
   fi
+}
+
+_crypto_spinner_frame() {
+  CRYPTO_SPINNER_INDEX=$(( (CRYPTO_SPINNER_INDEX + 1) % ${#CRYPTO_SPINNER_FRAMES[@]} ))
+  echo "${CRYPTO_SPINNER_FRAMES[CRYPTO_SPINNER_INDEX]}"
 }
 
 update_crypto_async() {
@@ -86,15 +112,17 @@ get_crypto() {
 
   _crypto_cache_read
 
-  # trigger async refresh when stale
+  # trigger async refresh when stale, but never block the prompt.
   if (( now - CRYPTO_LAST_UPDATE > CRYPTO_CACHE_TTL )); then
     update_crypto_async
   fi
 
   # return immediately (no blocking)
   if [[ -n "$CRYPTO_CACHE" ]]; then
-    echo "$CRYPTO_CACHE"
+    print -r -- "$CRYPTO_CACHE"
+  elif [[ -d "${CRYPTO_CACHE_FILE}.lock" ]]; then
+    print -r -- "$(_crypto_spinner_frame)"
   else
-    echo "n/a"
+    print -r -- "n/a"
   fi
 }
